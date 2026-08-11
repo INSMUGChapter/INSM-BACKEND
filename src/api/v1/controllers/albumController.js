@@ -74,3 +74,16 @@ export const deleteAlbum = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
+
+export const incrementAlbumView = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const album = await prisma.album.update({
+      where: { id },
+      data: { views: { increment: 1 } }
+    });
+    res.json(album);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};

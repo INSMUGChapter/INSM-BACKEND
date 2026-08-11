@@ -24,7 +24,8 @@ export const getPhotos = async (req, res) => {
         createdAt: true,
         uploadedBy: true,
         albumId: true,
-        region: true
+        region: true,
+        views: true
       },
       orderBy: { createdAt: "desc" }
     });
@@ -41,7 +42,7 @@ export const uploadPhoto = async (req, res) => {
     }
 
     const { caption, name, resolution, albumId, uploadedBy, region } = req.body;
-    
+
     // Create an upload stream to GridFS
     const filename = req.file.originalname || `upload-${Date.now()}`;
     const uploadStream = bucket.openUploadStream(filename, {
@@ -146,24 +147,37 @@ export const servePhoto = async (req, res) => {
 export const deletePhoto = async (req, res) => {
   try {
     const { id } = req.params;
-    
+
     const photo = await prisma.photo.findUnique({ where: { id } });
     if (!photo) {
       return res.status(404).json({ message: "Photo not found" });
     }
 
-    // Delete from GridFS if it exists
     if (photo.gridFsId) {
       try {
         await bucket.delete(new ObjectId(photo.gridFsId));
-      } catch (gfsError) {
-        console.error("Failed to delete from GridFS, might already be deleted", gfsError);
+      } catch (err) {
+        console.warn("Could not delete from GridFS:", err.message);
       }
     }
 
     await prisma.photo.delete({ where: { id } });
     res.json({ message: "Photo deleted successfully" });
   } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const incrementPhotoView = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const photo = await prisma.photo.update({
+      where: { id },
+      data: { views: { increment: 1 } }
+    });
+    res.json({ views: photo.views });
+  } catch (error) {
+    console.error("[incrementPhotoView error]", error.message);
     res.status(500).json({ message: error.message });
   }
 };
