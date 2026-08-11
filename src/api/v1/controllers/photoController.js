@@ -1,0 +1,169 @@
+import prisma from "../../../utils/db.js";
+import { MongoClient, GridFSBucket, ObjectId } from "mongodb";
+
+// MongoDB GridFS setup
+const client = new MongoClient(process.env.DATABASE_URL);
+let bucket;
+
+client.connect().then(() => {
+  const db = client.db(); // uses default DB from URL
+  bucket = new GridFSBucket(db, { bucketName: 'photos' });
+  console.log("Connected to MongoDB GridFS for photos");
+}).catch(console.error);
+
+export const getPhotos = async (req, res) => {
+  try {
+    const photos = await prisma.photo.findMany({
+      select: {
+        id: true,
+        name: true,
+        caption: true,
+        contentType: true,
+        size: true,
+        resolution: true,
+        createdAt: true,
+        uploadedBy: true,
+        albumId: true,
+        region: true
+      },
+      orderBy: { createdAt: "desc" }
+    });
+    res.json(photos);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const uploadPhoto = async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ message: "No file provided" });
+    }
+
+    const { caption, name, resolution, albumId, uploadedBy, region } = req.body;
+    
+    // Create an upload stream to GridFS
+    const filename = req.file.originalname || `upload-${Date.now()}`;
+    const uploadStream = bucket.openUploadStream(filename, {
+      contentType: req.file.mimetype
+    });
+
+    uploadStream.end(req.file.buffer);
+
+    uploadStream.on('error', (error) => {
+      return res.status(500).json({ message: "GridFS upload error: " + error.message });
+    });
+
+    uploadStream.on('finish', async () => {
+      try {
+        const photo = await prisma.photo.create({
+          data: {
+            gridFsId: uploadStream.id.toString(),
+            name: name || filename,
+            region,
+            caption,
+            contentType: req.file.mimetype,
+            size: req.file.size,
+            resolution,
+            albumId: albumId || null,
+            uploadedBy
+          }
+        });
+
+        res.status(201).json({
+          id: photo.id,
+          name: photo.name,
+          caption: photo.caption,
+          contentType: photo.contentType,
+          createdAt: photo.createdAt,
+          uploadedBy: photo.uploadedBy,
+          albumId: photo.albumId,
+          region: photo.region,
+          url: `/api/v1/photos/${photo.id}/view`
+        });
+      } catch (dbError) {
+        res.status(500).json({ message: "DB Error: " + dbError.message });
+      }
+    });
+
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const updatePhoto = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, caption, albumId, region } = req.body;
+
+    const photo = await prisma.photo.update({
+      where: { id },
+      data: {
+        name,
+        caption,
+        region,
+        albumId: albumId || null
+      }
+    });
+
+    res.json(photo);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const servePhoto = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const photo = await prisma.photo.findUnique({
+      where: { id }
+    });
+
+    if (!photo) {
+      return res.status(404).json({ message: "Photo not found" });
+    }
+
+    res.set("Content-Type", photo.contentType);
+
+    if (photo.gridFsId) {
+      // Serve from GridFS
+      const downloadStream = bucket.openDownloadStream(new ObjectId(photo.gridFsId));
+      downloadStream.on('error', () => {
+        res.status(404).end();
+      });
+      downloadStream.pipe(res);
+    } else if (photo.data) {
+      // Fallback to legacy Bytes column
+      res.send(photo.data);
+    } else {
+      res.status(404).json({ message: "Photo data missing" });
+    }
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const deletePhoto = async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    const photo = await prisma.photo.findUnique({ where: { id } });
+    if (!photo) {
+      return res.status(404).json({ message: "Photo not found" });
+    }
+
+    // Delete from GridFS if it exists
+    if (photo.gridFsId) {
+      try {
+        await bucket.delete(new ObjectId(photo.gridFsId));
+      } catch (gfsError) {
+        console.error("Failed to delete from GridFS, might already be deleted", gfsError);
+      }
+    }
+
+    await prisma.photo.delete({ where: { id } });
+    res.json({ message: "Photo deleted successfully" });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
