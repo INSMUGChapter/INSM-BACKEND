@@ -6,6 +6,7 @@ import prisma from "../../../utils/db.js";
 import { returnError } from '../../../utils/returnError.js';
 import { pesapalPaymentRequest, pesaCheckStatus } from "../../../services/pesapal.js";
 import { getUsdToUgxRate, convertAmount } from "../../../utils/currency.js";
+import { seedPaymentFilter } from "../../../utils/tierImpact.js";
 
 const PROJECT_PREFIX = "Project: ";
 
@@ -224,15 +225,13 @@ router.get('/ipn', generatePesaAuthTk, async (req, res, next) => {
 // 4. List payments (for Dashboard)
 router.get('/list', protect, adminOnly, async (req, res, next) => {
   try {
-    const { page = 1, limit = 10, tab = 'ALL', frequency } = req.query;
+    const { page = 1, limit = 10, tab = 'ALL', frequency, tierId } = req.query;
     const skip = (parseInt(page) - 1) * parseInt(limit);
 
     let where = {};
     if (tab === 'SEED-A-COOPERATIVE') {
-      where.AND = [
-        { tierTitle: { notIn: ['1K Club', 'General Donation'] } },
-        { NOT: { tierTitle: { startsWith: PROJECT_PREFIX } } },
-      ];
+      // Only payments made to one of the Seed-a-Cooperative tiers
+      where.AND = [(await seedPaymentFilter()).where];
     } else if (tab === '1K-CLUB SUBSCRIBERS' || tab === '1K-CLUB') {
       where.tierTitle = '1K Club';
     } else if (tab === 'PROGRAMS') {
@@ -240,6 +239,14 @@ router.get('/list', protect, adminOnly, async (req, res, next) => {
         { tierTitle: 'General Donation' },
         { tierTitle: { startsWith: PROJECT_PREFIX } },
       ];
+    }
+
+    // Narrow to one Seed-a-Cooperative tier (older payments only carry the tier's title)
+    if (tierId && /^[0-9a-fA-F]{24}$/.test(tierId)) {
+      const tier = await prisma.investmentTier.findUnique({ where: { id: tierId } });
+      if (tier) {
+        where.AND = [...(where.AND || []), { OR: [{ tierId: tier.id }, { tierTitle: tier.title }] }];
+      }
     }
 
     if (frequency === 'ONE-TIME') {
@@ -280,9 +287,10 @@ router.get('/summary', protect, adminOnly, async (req, res, next) => {
     const rate = await getUsdToUgxRate();
     const sumUgx = (list) => list.reduce((acc, curr) => acc + convertAmount(curr.amount, curr.currency, 'UGX', rate), 0);
     const isProgram = (p) => p.tierTitle === 'General Donation' || p.tierTitle?.startsWith(PROJECT_PREFIX);
+    const seed = await seedPaymentFilter();
 
     const totalCapital = sumUgx(successfulPayments);
-    const seedACoopTotal = sumUgx(successfulPayments.filter(p => p.tierTitle !== '1K Club' && !isProgram(p)));
+    const seedACoopTotal = sumUgx(successfulPayments.filter(seed.matches));
     const programsTotal = sumUgx(successfulPayments.filter(isProgram));
 
     const oneKClubSubscribersCount = await prisma.payment.groupBy({

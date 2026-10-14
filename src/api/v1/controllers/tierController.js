@@ -2,7 +2,8 @@ import prisma from "../../../utils/db.js";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from 'url';
-import { withTierImpact } from "../../../utils/tierImpact.js";
+import { withTierImpact, seedPaymentFilter } from "../../../utils/tierImpact.js";
+import { getUsdToUgxRate, convertAmount } from "../../../utils/currency.js";
 import { cleanupUnusedPhotos } from "./photoController.js";
 import { photoIdsIn } from "../../../utils/photoUsage.js";
 
@@ -270,6 +271,59 @@ export const deleteTierDelivery = async (req, res) => {
     await prisma.tierDelivery.delete({ where: { id: deliveryId } });
     await cleanupUnusedPhotos(photoIdsIn(delivery.photo));
     res.json({ message: "Delivery record deleted" });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// Money-in figures for the Seed-a-Cooperative page
+export const getSeedOverview = async (req, res) => {
+  try {
+    const rate = await getUsdToUgxRate();
+    const seed = await seedPaymentFilter();
+    const payments = (await prisma.payment.findMany({
+      where: { status: { in: ["SUCCESS", "PENDING"] }, ...seed.where },
+      select: {
+        status: true, amount: true, currency: true, type: true, tierId: true, tierTitle: true, projectId: true,
+        donorEmail: true, donorFirstName: true, donorLastName: true,
+      },
+    })).filter(seed.matches);
+
+    const settled = payments.filter((p) => p.status === "SUCCESS");
+    const donorKey = (p) => (p.donorEmail || `${p.donorFirstName} ${p.donorLastName}`).toLowerCase();
+    const receivedUsd = settled.reduce((sum, p) => sum + convertAmount(p.amount, p.currency, "USD", rate), 0);
+
+    res.json({
+      receivedUsd,
+      receivedUgx: receivedUsd * rate,
+      donationCount: settled.length,
+      donorCount: new Set(settled.map(donorKey)).size,
+      monthlySupporters: new Set(settled.filter((p) => p.type === "RECURRING").map(donorKey)).size,
+      pendingCount: payments.length - settled.length,
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// Every delivery across tiers, newest first
+export const getAllDeliveries = async (req, res) => {
+  try {
+    const page = Math.max(parseInt(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 10, 1), 100);
+    const where = req.query.tierId ? { tierId: req.query.tierId } : {};
+
+    const [deliveries, total] = await Promise.all([
+      prisma.tierDelivery.findMany({
+        where,
+        orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+        include: { tier: { select: { id: true, title: true, unitName: true } } },
+      }),
+      prisma.tierDelivery.count({ where }),
+    ]);
+    res.json({ deliveries, total, pages: Math.max(Math.ceil(total / limit), 1), currentPage: page });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

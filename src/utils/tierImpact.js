@@ -1,6 +1,20 @@
 import prisma from "./db.js";
 import { getUsdToUgxRate, convertAmount } from "./currency.js";
 
+// Seed-a-Cooperative money is only what was given to one of the tiers: linked by tierId,
+// or (payments made before that link existed) by the tier's title
+export const seedPaymentFilter = async () => {
+  const tiers = await prisma.investmentTier.findMany({ select: { id: true, title: true } });
+  const ids = new Set(tiers.map((t) => t.id));
+  const titles = new Set(tiers.map((t) => t.title));
+  return {
+    // Prisma where-clause for queries
+    where: { OR: [{ tierId: { in: [...ids] } }, { tierTitle: { in: [...titles] } }] },
+    // Same rule for payments already loaded
+    matches: (p) => !p.projectId && (p.tierId ? ids.has(p.tierId) : titles.has(p.tierTitle)),
+  };
+};
+
 // Payments made before payments carried a tierId are matched to their tier by title
 const paymentBelongsTo = (payment, tier) =>
   payment.tierId ? payment.tierId === tier.id : payment.tierTitle === tier.title;
