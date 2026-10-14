@@ -1,9 +1,19 @@
-import { PrismaClient } from "@prisma/client";
+import prisma from "../../../utils/db.js";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from 'url';
+import { withTierImpact } from "../../../utils/tierImpact.js";
+import { cleanupUnusedPhotos } from "./photoController.js";
+import { photoIdsIn } from "../../../utils/photoUsage.js";
 
-const prisma = new PrismaClient();
+// Impact-unit fields sent from the tier editor (FormData sends everything as strings)
+const pickUnitFields = (body) => {
+  const data = {};
+  if (body.unitName !== undefined) data.unitName = String(body.unitName).trim() || null;
+  if (body.unitCost !== undefined) data.unitCost = parseFloat(body.unitCost) > 0 ? parseFloat(body.unitCost) : null;
+  if (body.openingUnits !== undefined) data.openingUnits = Math.max(parseInt(body.openingUnits) || 0, 0);
+  return data;
+};
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -35,7 +45,8 @@ export const createTier = async (req, res) => {
         premiumTier: isPremiumTier,
         audioDescription,
         audioFileUrl,
-        audioFileName
+        audioFileName,
+        ...pickUnitFields(req.body)
       }
     });
 
@@ -115,7 +126,8 @@ export const updateTier = async (req, res) => {
         premiumTier: isPremiumTier,
         audioDescription,
         audioFileUrl,
-        audioFileName
+        audioFileName,
+        ...pickUnitFields(req.body)
       }
     });
 
@@ -139,6 +151,14 @@ export const deleteTier = async (req, res) => {
       return res.status(404).json({ message: "Tier not found" });
     }
 
+    // Delivery records are the tier's impact history; don't orphan them
+    const deliveryCount = await prisma.tierDelivery.count({ where: { tierId: id } });
+    if (deliveryCount > 0) {
+      return res.status(409).json({
+        message: `This tier has ${deliveryCount} delivery record(s). Delete those first, or keep the tier so its history stays intact.`,
+      });
+    }
+
     if (existingTier.audioFileUrl) {
       const oldFilePath = path.join(__dirname, "../../../../public", existingTier.audioFileUrl);
       if (fs.existsSync(oldFilePath)) {
@@ -156,5 +176,101 @@ export const deleteTier = async (req, res) => {
     res.status(200).json({ message: "Tier deleted successfully" });
   } catch (error) {
     res.status(500).json({ message: "Failed to delete tier" });
+  }
+};
+
+// ── Impact tracking (funded vs delivered units) ──
+
+export const getTierImpact = async (req, res) => {
+  try {
+    const tiers = await prisma.investmentTier.findMany({ orderBy: { amount: "asc" } });
+    res.json(await withTierImpact(tiers));
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const getTierDeliveries = async (req, res) => {
+  try {
+    const tier = await prisma.investmentTier.findUnique({ where: { id: req.params.id } });
+    if (!tier) {
+      return res.status(404).json({ message: "Tier not found" });
+    }
+    const [withImpact] = await withTierImpact([tier]);
+    const deliveries = await prisma.tierDelivery.findMany({ where: { tierId: tier.id }, orderBy: { date: "desc" } });
+    res.json({ ...withImpact, deliveries });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+const pickDeliveryData = (body) => {
+  const data = {};
+  if (body.date !== undefined) data.date = new Date(body.date);
+  if (body.quantity !== undefined) data.quantity = parseInt(body.quantity);
+  for (const field of ["parish", "region", "recipients", "note", "photo"]) {
+    if (body[field] !== undefined) data[field] = String(body[field] || "").trim() || null;
+  }
+  return data;
+};
+
+const validateDelivery = (data) => {
+  if (data.quantity !== undefined && !(data.quantity > 0)) return "Enter how many were delivered (at least 1)";
+  if (data.date !== undefined && isNaN(data.date)) return "Invalid date";
+  return null;
+};
+
+export const addTierDelivery = async (req, res) => {
+  try {
+    const tier = await prisma.investmentTier.findUnique({ where: { id: req.params.id } });
+    if (!tier) {
+      return res.status(404).json({ message: "Tier not found" });
+    }
+    const data = { date: new Date(), ...pickDeliveryData(req.body) };
+    const error = validateDelivery({ quantity: 0, ...data });
+    if (error) {
+      return res.status(400).json({ message: error });
+    }
+    const delivery = await prisma.tierDelivery.create({
+      data: { ...data, tierId: tier.id, createdBy: req.user?.id || null },
+    });
+    res.status(201).json(delivery);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const updateTierDelivery = async (req, res) => {
+  try {
+    const { id, deliveryId } = req.params;
+    const delivery = await prisma.tierDelivery.findUnique({ where: { id: deliveryId } });
+    if (!delivery || delivery.tierId !== id) {
+      return res.status(404).json({ message: "Delivery record not found" });
+    }
+    const data = pickDeliveryData(req.body);
+    const error = validateDelivery(data);
+    if (error) {
+      return res.status(400).json({ message: error });
+    }
+    const updated = await prisma.tierDelivery.update({ where: { id: deliveryId }, data });
+    if (delivery.photo !== updated.photo) await cleanupUnusedPhotos(photoIdsIn(delivery.photo));
+    res.json(updated);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const deleteTierDelivery = async (req, res) => {
+  try {
+    const { id, deliveryId } = req.params;
+    const delivery = await prisma.tierDelivery.findUnique({ where: { id: deliveryId } });
+    if (!delivery || delivery.tierId !== id) {
+      return res.status(404).json({ message: "Delivery record not found" });
+    }
+    await prisma.tierDelivery.delete({ where: { id: deliveryId } });
+    await cleanupUnusedPhotos(photoIdsIn(delivery.photo));
+    res.json({ message: "Delivery record deleted" });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
   }
 };

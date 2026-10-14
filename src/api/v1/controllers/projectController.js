@@ -98,7 +98,7 @@ const findProjectWhere = (idOrSlug) => {
 
 // Adds raised/progress/donor figures from settled payments and impact figures from the impact log,
 // all in each project's own currency
-const withTotals = async (projects) => {
+export const withTotals = async (projects) => {
   if (projects.length === 0) return [];
   const rate = await getUsdToUgxRate();
   const projectIds = projects.map((p) => p.id);

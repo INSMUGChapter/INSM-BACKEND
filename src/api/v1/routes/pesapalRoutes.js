@@ -23,7 +23,8 @@ router.post("/donate", generatePesaAuthTk, generateIPN_ID, async (req, res, next
       phonenumber,
       note = '',
       frequency = 'once',
-      projectId
+      projectId,
+      tierId
     } = req.body;
     let { tierTitle = 'General Donation' } = req.body;
 
@@ -45,6 +46,13 @@ router.post("/donate", generatePesaAuthTk, generateIPN_ID, async (req, res, next
         return res.status(400).json({ message: "Project not found" });
       }
       tierTitle = `${PROJECT_PREFIX}${project.title}`;
+    }
+
+    // Seed-a-Cooperative donations carry their tier, so renaming a tier doesn't detach its payments
+    let tier = null;
+    if (!project && tierId && /^[0-9a-fA-F]{24}$/.test(tierId)) {
+      tier = await prisma.investmentTier.findUnique({ where: { id: tierId } });
+      if (tier) tierTitle = tier.title;
     }
 
     // callback URL points back to our client frontend page
@@ -91,6 +99,7 @@ router.post("/donate", generatePesaAuthTk, generateIPN_ID, async (req, res, next
           orderTrackingId: data.order_tracking_id,
           description,
           ...(project ? { projectId: project.id } : {}),
+          ...(tier ? { tierId: tier.id } : {}),
         },
       });
 

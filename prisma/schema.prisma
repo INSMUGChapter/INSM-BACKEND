@@ -34,7 +34,7 @@ model User {
   name          String?
   phone         String?
   jobTitle      String?
-  avatar        String?        // /photos/<id>/view
+  avatar        String? // /photos/<id>/view
   role          Role           @default(PARTNER)
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
@@ -45,26 +45,28 @@ model User {
 }
 
 model Payment {
-  id              String        @id @default(auto()) @map("_id") @db.ObjectId
-  userId          String?       @db.ObjectId
-  user            User?         @relation(fields: [userId], references: [id])
+  id              String          @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String?         @db.ObjectId
+  user            User?           @relation(fields: [userId], references: [id])
   amount          Float
-  currency        String        @default("UGX")
-  status          PaymentStatus @default(PENDING)
+  currency        String          @default("UGX")
+  status          PaymentStatus   @default(PENDING)
   type            PaymentType
   tierTitle       String? // e.g. "The Thread", "The Rope", "1K Club"
   donorFirstName  String?
   donorLastName   String?
   donorEmail      String?
   donorPhone      String?
-  orderTrackingId String?       @unique
+  orderTrackingId String?         @unique
   paymentMethod   String? // e.g. "Visa", "M-Pesa", "Bank transfer"
   description     String?
-  projectId       String?       @db.ObjectId
-  project         Project?      @relation(fields: [projectId], references: [id])
-  isManual        Boolean       @default(false) // recorded by an admin (cash, bank transfer), not via PesaPal
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
+  projectId       String?         @db.ObjectId
+  project         Project?        @relation(fields: [projectId], references: [id])
+  tierId          String?         @db.ObjectId // Seed-a-Cooperative tier; older payments only have tierTitle
+  tier            InvestmentTier? @relation(fields: [tierId], references: [id])
+  isManual        Boolean         @default(false) // recorded by an admin (cash, bank transfer), not via PesaPal
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
 }
 
 model Subscription {
@@ -171,19 +173,24 @@ model SystemMetric {
 }
 
 model InvestmentTier {
-  id               String   @id @default(auto()) @map("_id") @db.ObjectId
+  id               String         @id @default(auto()) @map("_id") @db.ObjectId
   title            String
   amount           Float
   subtitle         String?
   hookQuote        String?
   description      String?
-  customPayment    Boolean  @default(false)
-  premiumTier      Boolean  @default(false)
+  customPayment    Boolean        @default(false)
+  premiumTier      Boolean        @default(false)
   audioFileUrl     String?
   audioFileName    String?
   audioDescription String?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  unitName         String? // what one unit of this tier delivers, e.g. "passbook"
+  unitCost         Float? // USD per unit; defaults to the tier amount
+  openingUnits     Int            @default(0) // units delivered before tracking started
+  payments         Payment[]
+  deliveries       TierDelivery[]
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
 }
 
 enum ProjectStatus {
@@ -238,4 +245,21 @@ model ImpactEntry {
   createdBy        String?  @db.ObjectId
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
+}
+
+// A batch of a tier's units handed out, e.g. 30 passbooks issued in Nakawa
+model TierDelivery {
+  id         String         @id @default(auto()) @map("_id") @db.ObjectId
+  tierId     String         @db.ObjectId
+  tier       InvestmentTier @relation(fields: [tierId], references: [id])
+  date       DateTime
+  quantity   Int
+  parish     String?
+  region     String?
+  recipients String? // optional register, one per line: "Name, Phone, Passbook no."
+  note       String?
+  photo      String?
+  createdBy  String?        @db.ObjectId
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
 }

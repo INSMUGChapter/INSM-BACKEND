@@ -13,11 +13,12 @@ export const projectPhotoIds = (project) =>
 
 // Where every uploaded photo is used: Map<photoId, [{ type, id, title, where }]>
 export const getPhotoUsage = async () => {
-  const [articles, projects, impactEntries, users] = await Promise.all([
+  const [articles, projects, impactEntries, users, deliveries] = await Promise.all([
     prisma.article.findMany({ select: { id: true, title: true, coverImageId: true, content: true } }),
     prisma.project.findMany({ select: { id: true, title: true, coverImage: true, storyImage: true, galleryImages: true } }),
     prisma.impactEntry.findMany({ select: { id: true, title: true, photo: true, projectId: true } }),
     prisma.user.findMany({ where: { avatar: { not: null } }, select: { id: true, name: true, email: true, avatar: true } }),
+    prisma.tierDelivery.findMany({ select: { id: true, photo: true, tierId: true, tier: { select: { title: true } } } }),
   ]);
 
   const usage = new Map();
@@ -56,6 +57,12 @@ export const getPhotoUsage = async () => {
   for (const user of users) {
     for (const photoId of photoIdsIn(user.avatar)) {
       add(photoId, { type: "profile", id: user.id, title: user.name || user.email, where: "profile photo" });
+    }
+  }
+
+  for (const delivery of deliveries) {
+    for (const photoId of photoIdsIn(delivery.photo)) {
+      add(photoId, { type: "seed", id: delivery.tierId, title: delivery.tier?.title, where: "delivery record" });
     }
   }
 
