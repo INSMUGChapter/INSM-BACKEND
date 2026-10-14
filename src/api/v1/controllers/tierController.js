@@ -198,7 +198,11 @@ export const getTierDeliveries = async (req, res) => {
       return res.status(404).json({ message: "Tier not found" });
     }
     const [withImpact] = await withTierImpact([tier]);
-    const deliveries = await prisma.tierDelivery.findMany({ where: { tierId: tier.id }, orderBy: { date: "desc" } });
+    const deliveries = await prisma.tierDelivery.findMany({
+      where: { tierId: tier.id },
+      orderBy: { date: "desc" },
+      include: { facilitator: { select: { id: true, applicantName: true } } },
+    });
     res.json({ ...withImpact, deliveries });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -211,6 +215,9 @@ const pickDeliveryData = (body) => {
   if (body.quantity !== undefined) data.quantity = parseInt(body.quantity);
   for (const field of ["parish", "region", "recipients", "note", "photo"]) {
     if (body[field] !== undefined) data[field] = String(body[field] || "").trim() || null;
+  }
+  if (body.facilitatorId !== undefined) {
+    data.facilitatorId = /^[0-9a-fA-F]{24}$/.test(body.facilitatorId || "") ? body.facilitatorId : null;
   }
   return data;
 };
@@ -319,7 +326,10 @@ export const getAllDeliveries = async (req, res) => {
         orderBy: [{ date: "desc" }, { createdAt: "desc" }],
         skip: (page - 1) * limit,
         take: limit,
-        include: { tier: { select: { id: true, title: true, unitName: true } } },
+        include: {
+          tier: { select: { id: true, title: true, unitName: true } },
+          facilitator: { select: { id: true, applicantName: true } },
+        },
       }),
       prisma.tierDelivery.count({ where }),
     ]);

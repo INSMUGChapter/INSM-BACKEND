@@ -102,19 +102,25 @@ enum ApplicationStatus {
 }
 
 model Application {
-  id                   String            @id @default(auto()) @map("_id") @db.ObjectId
-  applicantName        String
-  email                String
-  phoneNumber          String?
-  role                 ApplicationRole
-  domain               ApplicationDomain
-  linkedInUrl          String?
-  region               String?
-  parish               String?
-  leadershipConnection String?
-  status               ApplicationStatus @default(PENDING)
-  submissionDate       DateTime          @default(now())
-  updatedAt            DateTime          @updatedAt
+  id                    String            @id @default(auto()) @map("_id") @db.ObjectId
+  applicantName         String
+  email                 String
+  phoneNumber           String?
+  role                  ApplicationRole
+  domain                ApplicationDomain
+  linkedInUrl           String?
+  region                String?
+  parish                String?
+  district              String?
+  subCounty             String?
+  leadershipConnection  String?
+  status                ApplicationStatus @default(PENDING)
+  submissionDate        DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+  approvedAt            DateTime? // when the application was approved (joined the network)
+  memberStatus          String            @default("ACTIVE") // network status once approved: ACTIVE | PAUSED | INACTIVE
+  notes                 MemberNote[]
+  facilitatedDeliveries TierDelivery[]
 }
 
 enum ArticleStatus {
@@ -252,19 +258,21 @@ model ImpactEntry {
 
 // A batch of a tier's units handed out, e.g. 30 passbooks issued in Nakawa
 model TierDelivery {
-  id         String         @id @default(auto()) @map("_id") @db.ObjectId
-  tierId     String         @db.ObjectId
-  tier       InvestmentTier @relation(fields: [tierId], references: [id])
-  date       DateTime
-  quantity   Int
-  parish     String?
-  region     String?
-  recipients String? // optional register, one per line: "Name, Phone, Passbook no."
-  note       String?
-  photo      String?
-  createdBy  String?        @db.ObjectId
-  createdAt  DateTime       @default(now())
-  updatedAt  DateTime       @updatedAt
+  id            String         @id @default(auto()) @map("_id") @db.ObjectId
+  tierId        String         @db.ObjectId
+  tier          InvestmentTier @relation(fields: [tierId], references: [id])
+  date          DateTime
+  quantity      Int
+  parish        String?
+  region        String?
+  recipients    String? // optional register, one per line: "Name, Phone, Passbook no."
+  note          String?
+  photo         String?
+  createdBy     String?        @db.ObjectId
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  facilitatorId String?        @db.ObjectId // Equippers Network member who facilitated the handout
+  facilitator   Application?   @relation(fields: [facilitatorId], references: [id])
 }
 
 // A giving programme shown on the Seed Portals page, e.g. The 1k Club (UGX 1,000 weekly)
@@ -289,4 +297,17 @@ model Program {
   payments          Payment[]
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
+}
+
+// Activity log for an Equippers Network member (calls, meetings, assignments, notes)
+model MemberNote {
+  id            String      @id @default(auto()) @map("_id") @db.ObjectId
+  applicationId String      @db.ObjectId
+  application   Application @relation(fields: [applicationId], references: [id])
+  kind          String      @default("note") // note | call | meeting | assignment
+  body          String
+  date          DateTime    @default(now())
+  createdBy     String?     @db.ObjectId
+  createdByName String?
+  createdAt     DateTime    @default(now())
 }

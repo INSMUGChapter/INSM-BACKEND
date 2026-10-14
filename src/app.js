@@ -16,6 +16,7 @@ import tierRoutes from "./api/v1/routes/tierRoutes.js";
 import albumRoutes from "./api/v1/routes/albumRoutes.js";
 import projectRoutes from "./api/v1/routes/projectRoutes.js";
 import programRoutes from "./api/v1/routes/programRoutes.js";
+import networkRoutes from "./api/v1/routes/networkRoutes.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,6 +51,7 @@ app.use("/api/v1/albums", albumRoutes);
 app.use("/api/v1/tiers", tierRoutes);
 app.use("/api/v1/projects", projectRoutes);
 app.use("/api/v1/programs", programRoutes);
+app.use("/api/v1/network", networkRoutes);
 
 // Error handling middleware
 app.use((err, req, res, next) => {

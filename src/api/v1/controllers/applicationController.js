@@ -19,9 +19,12 @@ export const getApplications = async (req, res) => {
 
 export const createApplication = async (req, res) => {
   try {
-    const { applicantName, email, phoneNumber, role, domain, linkedInUrl, region, parish, leadershipConnection } = req.body;
+    const { applicantName, email, phoneNumber, role, domain, linkedInUrl, region, parish, district, subCounty, leadershipConnection } = req.body;
     const application = await prisma.application.create({
-      data: { applicantName, email, phoneNumber, role, domain, linkedInUrl, region, parish, leadershipConnection },
+      data: {
+        applicantName, email, phoneNumber, role, domain, linkedInUrl, parish, district, subCounty, leadershipConnection,
+        region: region ? String(region).toUpperCase() : region,
+      },
     });
 
     // Emit socket event
@@ -37,9 +40,20 @@ export const updateApplicationStatus = async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
+    if (!["PENDING", "APPROVED", "REJECTED"].includes(status)) {
+      return res.status(400).json({ message: "Invalid status" });
+    }
+    const existing = await prisma.application.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ message: "Application not found" });
+    }
+    // Approving adds them to the Equippers Network; keep the first approval date as their join date
     const application = await prisma.application.update({
       where: { id },
-      data: { status },
+      data: {
+        status,
+        ...(status === "APPROVED" && !existing.approvedAt ? { approvedAt: new Date(), memberStatus: "ACTIVE" } : {}),
+      },
     });
 
     // Emit socket event
