@@ -64,6 +64,9 @@ model Payment {
   project         Project?        @relation(fields: [projectId], references: [id])
   tierId          String?         @db.ObjectId // Seed-a-Cooperative tier; older payments only have tierTitle
   tier            InvestmentTier? @relation(fields: [tierId], references: [id])
+  programId       String?         @db.ObjectId // giving programme (e.g. The 1k Club)
+  program         Program?        @relation(fields: [programId], references: [id])
+  frequency       String? // "once" | "weekly" | "monthly", as chosen by the donor
   isManual        Boolean         @default(false) // recorded by an admin (cash, bank transfer), not via PesaPal
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
@@ -262,4 +265,28 @@ model TierDelivery {
   createdBy  String?        @db.ObjectId
   createdAt  DateTime       @default(now())
   updatedAt  DateTime       @updatedAt
+}
+
+// A giving programme shown on the Seed Portals page, e.g. The 1k Club (UGX 1,000 weekly)
+model Program {
+  id                String    @id @default(auto()) @map("_id") @db.ObjectId
+  slug              String    @unique
+  title             String
+  subtitle          String? // small label above the title, e.g. "Liquidity Engine: 1K-CLUB-V1"
+  description       String?
+  quote             String? // shown on the payment screen
+  bullets           String[]
+  amount            Float
+  currency          String    @default("UGX")
+  frequency         String    @default("once") // "once" | "weekly" | "monthly"
+  allowCustomAmount Boolean   @default(false)
+  goalAmount        Float? // in the programme's currency
+  goalSupporters    Int? // e.g. 10,000 members
+  color             String    @default("lilac") // lilac | teal | gold | brown
+  buttonLabel       String?
+  isPublished       Boolean   @default(true)
+  sortOrder         Int       @default(0)
+  payments          Payment[]
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 }

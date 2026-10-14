@@ -23,6 +23,7 @@ router.patch("/:id/impact/:entryId", protect, adminOnly, updateImpactEntry);
 router.delete("/:id/impact/:entryId", protect, adminOnly, deleteImpactEntry);
 
 // Public
+router.get("/exchange-rate", getExchangeRate);
 router.get("/", getPublishedProjects);
 router.get("/:idOrSlug", getPublishedProject);
 
