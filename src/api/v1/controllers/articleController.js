@@ -1,37 +1,30 @@
 import prisma from "../../../utils/db.js";
-import { removePhoto } from "./photoController.js";
+import { removePhoto, cleanupUnusedPhotos } from "./photoController.js";
+import { articlePhotoIds, getPhotoUsage } from "../../../utils/photoUsage.js";
 
-// Cover image + inline images (embedded as .../photos/<id>/view in the content)
-const extractImageIds = (article) => {
-  const ids = new Set();
-  if (article.coverImageId) ids.add(article.coverImageId);
-  const matches = (article.content || "").matchAll(/\/photos\/([0-9a-fA-F]{24})\/view/g);
-  for (const match of matches) ids.add(match[1]);
-  return [...ids];
-};
-
-// Photos attached to an article, flagging any that other articles also use
+// Photos attached to an article, flagging any that are also used elsewhere (other blogs, projects, albums)
 const getAttachedImages = async (article) => {
-  const imageIds = extractImageIds(article);
+  const imageIds = articlePhotoIds(article);
   if (imageIds.length === 0) return [];
 
-  const photos = await prisma.photo.findMany({
-    where: { id: { in: imageIds } },
-    select: { id: true, name: true, caption: true },
-  });
+  const [photos, usage] = await Promise.all([
+    prisma.photo.findMany({
+      where: { id: { in: imageIds } },
+      select: { id: true, name: true, caption: true, album: { select: { name: true } } },
+    }),
+    getPhotoUsage(),
+  ]);
 
-  const otherArticles = await prisma.article.findMany({
-    where: { id: { not: article.id } },
-    select: { title: true, coverImageId: true, content: true },
+  return photos.map(({ album, ...photo }) => {
+    const elsewhere = (usage.get(photo.id) || [])
+      .filter((use) => !(use.type === "blog" && use.id === article.id))
+      .map((use) => (use.type === "blog" ? use.title : `Project: ${use.title}`));
+    return {
+      ...photo,
+      isCover: photo.id === article.coverImageId,
+      usedBy: [...new Set(elsewhere), ...(album ? [`Album: ${album.name}`] : [])],
+    };
   });
-
-  return photos.map((photo) => ({
-    ...photo,
-    isCover: photo.id === article.coverImageId,
-    usedBy: otherArticles
-      .filter((other) => extractImageIds(other).includes(photo.id))
-      .map((other) => other.title),
-  }));
 };
 
 export const getArticles = async (req, res) => {
@@ -87,10 +80,17 @@ export const updateArticle = async (req, res) => {
   try {
     const { id } = req.params;
     const data = req.body;
+    const before = await prisma.article.findUnique({ where: { id } });
     const article = await prisma.article.update({
       where: { id },
       data,
     });
+
+    // Images removed from the blog in this edit are deleted unless used elsewhere
+    if (before) {
+      const kept = new Set(articlePhotoIds(article));
+      await cleanupUnusedPhotos(articlePhotoIds(before).filter((photoId) => !kept.has(photoId)));
+    }
     
     req.app.get("io")?.emit("article_updated", article);
     
@@ -123,9 +123,11 @@ export const deleteArticle = async (req, res) => {
     }
 
     // Work out which images to remove before the article is gone; never touch ones other articles use
-    const imagesToRemove = deleteImages
-      ? (await getAttachedImages(article)).filter((image) => image.usedBy.length === 0)
+    const removableIds = deleteImages
+      ? (await getAttachedImages(article)).filter((image) => image.usedBy.length === 0).map((image) => image.id)
       : [];
+    // Full records are needed so removePhoto can also delete the stored file
+    const imagesToRemove = removableIds.length ? await prisma.photo.findMany({ where: { id: { in: removableIds } } }) : [];
 
     await prisma.article.delete({ where: { id } });
 

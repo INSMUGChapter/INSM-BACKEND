@@ -1,6 +1,8 @@
 import prisma from "../../../utils/db.js";
 import { v4 as uuidv4 } from "uuid";
 import { getUsdToUgxRate, convertAmount, EXCHANGE_RATE_KEY } from "../../../utils/currency.js";
+import { projectPhotoIds, photoIdsIn } from "../../../utils/photoUsage.js";
+import { cleanupUnusedPhotos } from "./photoController.js";
 
 const PROJECT_FIELDS = [
   "title", "description", "category", "subcategory", "status", "location", "story", "extendedStory",
@@ -274,6 +276,11 @@ export const updateProject = async (req, res) => {
     }
 
     const project = await prisma.project.update({ where: { id }, data });
+
+    // Images removed from the project in this edit are deleted unless used elsewhere
+    const kept = new Set(projectPhotoIds(project));
+    await cleanupUnusedPhotos(projectPhotoIds(existing).filter((photoId) => !kept.has(photoId)));
+
     res.json(project);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -290,8 +297,14 @@ export const deleteProject = async (req, res) => {
         message: `This project has ${paymentCount} contribution(s) recorded. Unpublish it instead so its records are kept.`,
       });
     }
+    const project = await prisma.project.findUnique({ where: { id } });
+    const entries = await prisma.impactEntry.findMany({ where: { projectId: id }, select: { photo: true } });
     await prisma.impactEntry.deleteMany({ where: { projectId: id } });
     await prisma.project.delete({ where: { id } });
+
+    if (project) {
+      await cleanupUnusedPhotos([...projectPhotoIds(project), ...entries.flatMap((e) => photoIdsIn(e.photo))]);
+    }
     res.json({ message: "Project deleted successfully" });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -427,7 +440,9 @@ export const updateImpactEntry = async (req, res) => {
     if (error) {
       return res.status(400).json({ message: error });
     }
-    res.json(await prisma.impactEntry.update({ where: { id: entryId }, data }));
+    const updated = await prisma.impactEntry.update({ where: { id: entryId }, data });
+    if (entry.photo !== updated.photo) await cleanupUnusedPhotos(photoIdsIn(entry.photo));
+    res.json(updated);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -441,6 +456,7 @@ export const deleteImpactEntry = async (req, res) => {
       return res.status(404).json({ message: "Impact entry not found" });
     }
     await prisma.impactEntry.delete({ where: { id: entryId } });
+    await cleanupUnusedPhotos(photoIdsIn(entry.photo));
     res.json({ message: "Impact entry deleted" });
   } catch (error) {
     res.status(500).json({ message: error.message });

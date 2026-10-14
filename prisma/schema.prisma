@@ -32,6 +32,9 @@ model User {
   email         String         @unique
   password      String
   name          String?
+  phone         String?
+  jobTitle      String?
+  avatar        String?        // /photos/<id>/view
   role          Role           @default(PARTNER)
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt

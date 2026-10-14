@@ -1,5 +1,6 @@
 import prisma from "../../../utils/db.js";
 import { MongoClient, GridFSBucket, ObjectId } from "mongodb";
+import { getPhotoUsage } from "../../../utils/photoUsage.js";
 
 // MongoDB GridFS setup
 const client = new MongoClient(process.env.DATABASE_URL);
@@ -29,7 +30,8 @@ export const getPhotos = async (req, res) => {
       },
       orderBy: { createdAt: "desc" }
     });
-    res.json(photos);
+    const usage = await getPhotoUsage();
+    res.json(photos.map((photo) => ({ ...photo, usedIn: usage.get(photo.id) || [] })));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -155,6 +157,28 @@ export const removePhoto = async (photo) => {
   }
 
   await prisma.photo.delete({ where: { id: photo.id } });
+};
+
+// Deletes photos that are no longer used by any blog or project and aren't in an album.
+// Call after saving a change that removed images; anything still referenced is kept.
+export const cleanupUnusedPhotos = async (photoIds) => {
+  const ids = [...new Set(photoIds)].filter((id) => /^[0-9a-fA-F]{24}$/.test(id));
+  if (ids.length === 0) return 0;
+
+  const usage = await getPhotoUsage();
+  const candidates = await prisma.photo.findMany({ where: { id: { in: ids.filter((id) => !usage.has(id)) } } });
+
+  let deleted = 0;
+  for (const photo of candidates) {
+    if (photo.albumId) continue; // curated in the Media Library
+    try {
+      await removePhoto(photo);
+      deleted++;
+    } catch (err) {
+      console.warn(`Could not delete unused photo ${photo.id}:`, err.message);
+    }
+  }
+  return deleted;
 };
 
 export const deletePhoto = async (req, res) => {
