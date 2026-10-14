@@ -8,8 +8,8 @@ const BASE_URL = process.env.PESAPAL_BASE_URL;
 export const getAuthToken = async () => {
   try {
     const response = await axios.post(`${BASE_URL}/api/Auth/RequestToken`, {
-      consumer_key: process.env.PESAPAL_CONSUMER_KEY,
-      consumer_secret: process.env.PESAPAL_CONSUMER_SECRET,
+      consumer_key: process.env.PESAPAL_CONSUMER_KEY || process.env.SANDBOX_PESA_KEY,
+      consumer_secret: process.env.PESAPAL_CONSUMER_SECRET || process.env.SANDBOX_PESA_SECRET,
     });
     return response.data.token;
   } catch (error) {

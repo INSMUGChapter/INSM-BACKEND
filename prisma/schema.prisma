@@ -49,6 +49,14 @@ model Payment {
   currency         String        @default("UGX")
   status           PaymentStatus @default(PENDING)
   type             PaymentType
+  tierTitle        String?       // e.g. "The Thread", "The Rope", "1K Club"
+  donorFirstName   String?
+  donorLastName    String?
+  donorEmail       String?
+  donorPhone       String?
+  orderTrackingId  String?       @unique
+  paymentMethod    String?       // e.g. "Visa", "M-Pesa"
+  description      String?
   stripeSessionId  String?       @unique
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt

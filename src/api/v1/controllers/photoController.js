@@ -144,6 +144,19 @@ export const servePhoto = async (req, res) => {
   }
 };
 
+// Removes a photo's GridFS file and its DB record
+export const removePhoto = async (photo) => {
+  if (photo.gridFsId) {
+    try {
+      await bucket.delete(new ObjectId(photo.gridFsId));
+    } catch (err) {
+      console.warn("Could not delete from GridFS:", err.message);
+    }
+  }
+
+  await prisma.photo.delete({ where: { id: photo.id } });
+};
+
 export const deletePhoto = async (req, res) => {
   try {
     const { id } = req.params;
@@ -153,15 +166,7 @@ export const deletePhoto = async (req, res) => {
       return res.status(404).json({ message: "Photo not found" });
     }
 
-    if (photo.gridFsId) {
-      try {
-        await bucket.delete(new ObjectId(photo.gridFsId));
-      } catch (err) {
-        console.warn("Could not delete from GridFS:", err.message);
-      }
-    }
-
-    await prisma.photo.delete({ where: { id } });
+    await removePhoto(photo);
     res.json({ message: "Photo deleted successfully" });
   } catch (error) {
     res.status(500).json({ message: error.message });

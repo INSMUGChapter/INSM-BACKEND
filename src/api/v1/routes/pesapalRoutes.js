@@ -1,194 +1,279 @@
 import express from "express";
-import { protect } from "../middleware/authMiddleware.js";
+import { protect, adminOnly } from "../middleware/authMiddleware.js";
 import { generateIPN_ID, generatePesaAuthTk } from "../middleware/pesapalmw.js";
 import { v4 as uuidv4 } from "uuid";
-import axios from "axios";
 import prisma from "../../../utils/db.js";
 import { returnError } from '../../../utils/returnError.js';
-
+import { pesapalPaymentRequest, pesaCheckStatus } from "../../../services/pesapal.js";
 
 const router = express.Router();
 
-//make donation
+// 1. Initiate payment (General Donation or Tiers)
 router.post("/donate", generatePesaAuthTk, generateIPN_ID, async (req, res, next) => {
   try {
-    let { body } = req;
+    const {
+      amount,
+      currency = 'UGX',
+      firstname,
+      lastname,
+      email,
+      phonenumber,
+      note = '',
+      tierTitle = 'General Donation',
+      frequency = 'once'
+    } = req.body;
 
-    const createdUUID = uuidv4(new Date());
-    let PESA_URL = "https://pay.pesapal.com/v3";
-
-    let PesaRequestLink = `${PESA_URL}/api/Transactions/SubmitOrderRequest`;
-
-    let headers = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: req.bearertk,
-    };
-
-    let requestParameters = {
-      id: createdUUID,
-
-      currency: 'UGX',
-      amount: req.body.amount,
-      description: `Donation- ${req.body.note}`,
-      callback_url: 'https://stream.nyatimotionpictures.com/pesapay/generaldonation/success',
-      cancellation_url: 'https://stream.nyatimotionpictures.com/pesapay/cancel',
-      notification_id: req.ipn_id,
-      branch: '',
-      billing_address: {
-        phone_number: req.body.phonenumber,
-        email_address: req.body.email,
-        country_code: '', //optional
-        first_name: req.body.firstname, //optional
-        middle_name: '',
-        last_name: req.body.lastname,
-        line_1: '',
-        line_2: '',
-        city: '',
-        state: '',
-        postal_code: '',
-        zip_code: '',
-      },
-    };
-
-    let submitOrder = await axios.post(
-      PesaRequestLink,
-      requestParameters,
-      { headers: headers }
-    );
-
-    if (submitOrder.data.error) {
-      console.log('error', data.error);
-      returnError(data.error.message, 500);
+    if (!amount || isNaN(amount) || parseFloat(amount) <= 0) {
+      return res.status(400).json({ message: "Invalid amount" });
     }
 
-    if (submitOrder?.data?.order_tracking_id) {
-      await prisma.webDonation.create({
-        data: {
-          transactionType: 'donation',
-          paymentType: 'PesaPal -',
-          amount: req.body.amount,
-          purpose: req.body.note,
-          currency: 'UGX',
-          email: req.body.email,
-          phonenumber: req.body.phonenumber,
-          firstname: req.body.firstname,
-          lastname: req.body.lastname,
-          orderTrackingId: submitOrder.data.order_tracking_id,
-          payment_status_description: 'Pending',
-          status_reason: '',
-        },
-      });
+    if (!email) {
+      return res.status(400).json({ message: "Email is required" });
     }
 
-    res.status(200).json({
-      ...submitOrder.data,
+    // callback URL points back to our client frontend page
+    const clientCallbackURL = `${process.env.CLIENT_URL || 'http://localhost:5173'}/payment/callback`;
+
+    const description = `Donation for ${tierTitle} - ${note}`.substring(0, 100);
+
+    const paymentResponse = await pesapalPaymentRequest({
+      token: req.bearertk,
+      firstName: firstname || 'Guest',
+      lastName: lastname || 'Donor',
+      description,
+      amount: parseFloat(amount),
+      currency: currency.toUpperCase(),
+      email,
+      phone: phonenumber || '',
+      ipnID: req.ipn_id,
+      callbackURL: clientCallbackURL
     });
 
+    const data = paymentResponse.data;
 
-  } catch (error) {
-    if (!error.statusCode) {
-      error.statusCode = 500;
+    if (data.error) {
+      console.error('PesaPal submission error:', data.error);
+      return res.status(500).json({ message: data.error.message || 'PesaPal request failed' });
     }
+
+    if (data?.order_tracking_id) {
+      // Determine user ID if logged in (jwt middleware puts payload on req.user)
+      const userId = req.user?.id || null;
+
+      await prisma.payment.create({
+        data: {
+          userId,
+          amount: parseFloat(amount),
+          currency: currency.toUpperCase(),
+          status: 'PENDING',
+          type: frequency.toLowerCase() === 'monthly' ? 'RECURRING' : 'ONE_TIME',
+          tierTitle,
+          donorFirstName: firstname || 'Guest',
+          donorLastName: lastname || 'Donor',
+          donorEmail: email,
+          donorPhone: phonenumber || '',
+          orderTrackingId: data.order_tracking_id,
+          description,
+        },
+      });
+
+      return res.status(200).json({
+        order_tracking_id: data.order_tracking_id,
+        merchant_reference: data.merchant_reference,
+        redirect_url: data.redirect_url,
+      });
+    } else {
+      return res.status(400).json({ message: "Failed to generate tracking ID from PesaPal" });
+    }
+  } catch (error) {
+    console.error('Error initiating payment:', error);
     next(error);
   }
 });
 
-/** route for pesapal-status-notification only */
+// Helper function to update transaction status
+async function updateTransactionStatus(orderTrackingId, bearerToken) {
+  const statusResponse = await pesaCheckStatus({
+    token: bearerToken,
+    orderTrackingId
+  });
+
+  if (!statusResponse || !statusResponse.data) {
+    throw new Error('Failed to fetch status from PesaPal');
+  }
+
+  const statusData = statusResponse.data;
+
+  const existingPayment = await prisma.payment.findUnique({
+    where: { orderTrackingId },
+  });
+
+  if (!existingPayment) {
+    throw new Error('Payment transaction not found in DB');
+  }
+
+  let dbStatus = 'PENDING';
+  if (statusData.payment_status_description === 'Completed') {
+    dbStatus = 'SUCCESS';
+  } else if (statusData.payment_status_description === 'Failed' || statusData.payment_status_description === 'Invalid') {
+    dbStatus = 'FAILED';
+  }
+
+  const updated = await prisma.payment.update({
+    where: { id: existingPayment.id },
+    data: {
+      status: dbStatus,
+      paymentMethod: statusData.payment_method || existingPayment.paymentMethod,
+      description: statusData.description || existingPayment.description,
+    }
+  });
+
+  return {
+    payment_status_description: statusData.payment_status_description,
+    amount: updated.amount,
+    currency: updated.currency,
+    tierTitle: updated.tierTitle,
+    donorName: `${updated.donorFirstName} ${updated.donorLastName}`,
+    status: updated.status,
+    updatedAt: updated.updatedAt
+  };
+}
+
+// 2. Poll transaction status (Client Callback / Polling)
 router.get('/tansact_statuses', generatePesaAuthTk, async (req, res, next) => {
   try {
-
     const { OrderTrackingId } = req.query;
-
-    let PESA_URL = "https://pay.pesapal.com/v3";
-    let PesaRequestLink = `${PESA_URL}/api/Transactions/GetTransactionStatus?orderTrackingId=${OrderTrackingId}`;
-
-    let headers = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: req.pesa_access_token,
-    };
-
-    let submitStatusRequest = await axios.get(PesaRequestLink, {
-      headers: headers,
-    });
-
-    // const { data } = pesaCheckStatus({
-    //     token: req.bearertk,
-    //     orderTrackingId: OrderTrackingId,
-    // });
-
-    if (!submitStatusRequest.data) {
-      returnError('Something went wrong!!', 400);
+    if (!OrderTrackingId) {
+      return res.status(400).json({ message: "OrderTrackingId query parameter is required" });
     }
 
-    const existingTransact = await prisma.webDonation.findFirst({
-      where: {
-        orderTrackingId: OrderTrackingId,
-      },
-    });
-
-    if (!existingTransact.id) {
-      returnError('Transaction not found', 404);
-    }
-
-    if (existingTransact.payment_status_description !== 'Pending') {
-      res.status(200).json({
-        payment_status_description:
-          submitStatusRequest.data.payment_status_description,
-        paidAmount: amount,
-        paymentType: `PesaPal-${submitStatusRequest.data.payment_method}`,
-        transactionId: existingTransact.id,
-        currency: submitStatusRequest.data.currency,
-      });
-
-    } else {
-
-      const updatedTransaction = await prisma.webDonation.update({
-        where: { id: existingTransact.id },
-        data: {
-          payment_status_description: submitStatusRequest.data.payment_status_description,
-          status_reason: submitStatusRequest.data.description ?? '',
-          currency: submitStatusRequest.data.currency ?? '',
-          paidAmount: submitStatusRequest.data.amount,
-          paymentType: `PesaPal-${submitStatusRequest.data.payment_method}`,
-          transactionId: existingTransact.id ?? '',
-        },
-      });
-
-
-      res.status(200).json({
-        payment_status_description:
-          submitStatusRequest.data.payment_status_description,
-        paidAmount: submitStatusRequest.data.amount,
-        paymentType: `PesaPal-${submitStatusRequest.data.payment_method}`,
-        transactionId: existingTransact.id,
-        currency: submitStatusRequest.data.currency,
-        status: 200,
-        orderNotificationType: 'IPNCHANGE',
-        orderTrackingId: OrderTrackingId,
-      });
-
-    }
+    const bearerToken = `Bearer ${req.pesa_access_token}`;
+    const result = await updateTransactionStatus(OrderTrackingId, bearerToken);
+    return res.status(200).json(result);
   } catch (error) {
-    if (!error.statusCode) {
-      error.statusCode = 500;
-      console.log('error', error);
+    console.error('Status check error:', error);
+    res.status(500).json({ message: error.message || 'Internal error checking status' });
+  }
+});
+
+// Alias for tansact_statuses
+router.get('/status', generatePesaAuthTk, async (req, res, next) => {
+  try {
+    const { orderTrackingId } = req.query;
+    if (!orderTrackingId) {
+      return res.status(400).json({ message: "orderTrackingId query parameter is required" });
     }
+
+    const bearerToken = `Bearer ${req.pesa_access_token}`;
+    const result = await updateTransactionStatus(orderTrackingId, bearerToken);
+    return res.status(200).json(result);
+  } catch (error) {
+    console.error('Status check error:', error);
+    res.status(500).json({ message: error.message || 'Internal error checking status' });
+  }
+});
+
+// 3. IPN callback (PesaPal pushes status changes here)
+router.get('/ipn', generatePesaAuthTk, async (req, res, next) => {
+  try {
+    const { OrderTrackingId, OrderNotificationType } = req.query;
+    console.log(`IPN Received: TrackingId=${OrderTrackingId}, Type=${OrderNotificationType}`);
+
+    if (OrderTrackingId) {
+      const bearerToken = `Bearer ${req.pesa_access_token}`;
+      await updateTransactionStatus(OrderTrackingId, bearerToken);
+    }
+
+    // Acknowledge receipt of IPN notification as required by PesaPal
+    return res.status(200).json({
+      status: 200,
+      message: "IPN received successfully"
+    });
+  } catch (error) {
+    console.error('IPN Error:', error);
+    res.status(500).send("Error processing IPN");
+  }
+});
+
+// 4. List payments (for Dashboard)
+router.get('/list', protect, adminOnly, async (req, res, next) => {
+  try {
+    const { page = 1, limit = 10, tab = 'ALL', frequency } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+
+    let where = {};
+    if (tab === 'SEED-A-COOPERATIVE') {
+      where.tierTitle = { notIn: ['1K Club', 'General Donation'] };
+    } else if (tab === '1K-CLUB SUBSCRIBERS' || tab === '1K-CLUB') {
+      where.tierTitle = '1K Club';
+    } else if (tab === 'PROGRAMS') {
+      where.tierTitle = 'General Donation';
+    }
+
+    if (frequency === 'ONE-TIME') {
+      where.type = 'ONE_TIME';
+    } else if (frequency === 'MONTHLY') {
+      where.type = 'RECURRING';
+    }
+
+    const payments = await prisma.payment.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take: parseInt(limit),
+    });
+
+    const total = await prisma.payment.count({ where });
+
+    return res.status(200).json({
+      payments,
+      total,
+      pages: Math.ceil(total / parseInt(limit)),
+      currentPage: parseInt(page)
+    });
+  } catch (error) {
     next(error);
   }
 });
 
-// Public route for PesaPal IPN
-// router.get("/ipn", handleIPN);
+// 5. Payment Summary (dashboard stats)
+router.get('/summary', protect, adminOnly, async (req, res, next) => {
+  try {
+    // Total success payments
+    const successfulPayments = await prisma.payment.findMany({
+      where: { status: 'SUCCESS' }
+    });
 
-// Protected or public route for initiating payment
-// router.post("/initiate", (req, res, next) => {
-//   // If token is provided, protect, otherwise allow guest
-//   if (req.headers.authorization) {
-//     return protect(req, res, next);
-//   }
-//   next();
-// }, initiatePayment);
+    // Sum total (using simple float addition)
+    const totalCapital = successfulPayments.reduce((acc, curr) => acc + curr.amount, 0);
+
+    // Grouping
+    const seedACoopTotal = successfulPayments
+      .filter(p => p.tierTitle !== '1K Club' && p.tierTitle !== 'General Donation')
+      .reduce((acc, curr) => acc + curr.amount, 0);
+
+    const programsTotal = successfulPayments
+      .filter(p => p.tierTitle === 'General Donation')
+      .reduce((acc, curr) => acc + curr.amount, 0);
+
+    const oneKClubSubscribersCount = await prisma.payment.groupBy({
+      by: ['donorEmail'],
+      where: {
+        tierTitle: '1K Club',
+        status: 'SUCCESS'
+      }
+    });
+
+    return res.status(200).json({
+      totalCapital,
+      seedACoopTotal,
+      programsTotal,
+      oneKClubSubscribers: oneKClubSubscribersCount.length,
+      successCount: successfulPayments.length
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 export default router;

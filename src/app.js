@@ -38,6 +38,7 @@ app.get("/", (req, res) => {
 // Routes
 app.use("/api/auth", authRoutes);
 app.use("/api/payments", pesapalRoutes);
+app.use("/api/v1/payment/pesapal", pesapalRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/v1/applications", applicationRoutes);
 app.use("/api/v1/articles", articleRoutes);

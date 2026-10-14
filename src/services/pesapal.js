@@ -2,7 +2,7 @@
 import axios from 'axios';
 import { v4 as uuidv4 } from 'uuid';
 
-const isProduction = true;
+const isProduction = process.env.NODE_ENV === 'production';
 
 export const PESA_URL = isProduction ? process.env.PESA_LIVE_URL : process.env.PESA_SANDBOX_URL;
 export const CONSUMER_KEY = isProduction
@@ -16,7 +16,7 @@ export const CONSUMER_SECRET = isProduction
 export const getIPN = async (token, checkorigin) => {
     try {
 
-        let callbackUrl = checkorigin === "web" ? `https://api.nyatimotionpictures.com/api/v1/payment/pesapal/tansact_statuses` : "https://api.nyatimotionpictures.com/api/v1/film/pesapal/checkpaymentstatus";
+        let callbackUrl = checkorigin === "web" ? `${process.env.WEB_PESAPAL_CALLBACK}` : `${process.env.WEB_PESAPAL_CALLBACK}`;
         let headers = {
             'Content-Type': 'application/json',
             Accept: 'application/json',
@@ -74,8 +74,8 @@ export const getIPN = async (token, checkorigin) => {
 /** Does the IPN Send only once */
 export const registerIPN = async (token, checkorigin) => {
     try {
-
-        let callbackUrl = checkorigin === "web" ? `https://api.nyatimotionpictures.com/api/v1/payment/pesapal/tansact_statuses` : "https://api.nyatimotionpictures.com/api/v1/film/pesapal/checkpaymentstatus";
+        //this is the server callback to update the payment status for the client
+        let callbackUrl = checkorigin === "web" ? `${process.env.WEB_PESAPAL_CALLBACK}` : `${process.env.WEB_PESAPAL_CALLBACK}`;
         let requestParameters = {
             url: callbackUrl,
             ipn_notification_type: 'GET',
@@ -96,7 +96,7 @@ export const registerIPN = async (token, checkorigin) => {
 
         return {
             n_id: registration.data.ipn_id,
-            type: success,
+            type: 'success',
         };
 
         // next();
@@ -119,11 +119,15 @@ export const pesapalPaymentRequest = async ({
     lastName,
     description,
     amount,
+    currency = 'UGX',
+    email,
+    phone,
     ipnID,
     callbackURL,
+    cancellationURL,
 }) => {
     try {
-        const createdUUID = uuidv4();
+        const createdUUID = uuidv4(new Date());
         const headers = {
             'Content-Type': 'application/json',
             Accept: 'application/json',
@@ -133,15 +137,15 @@ export const pesapalPaymentRequest = async ({
         const requestParameters = {
             id: createdUUID,
             paym: 'Visa',
-            amount,
-            currency: 'UGX',
+            amount: parseFloat(amount),
+            currency,
             description,
             callback_url: callbackURL,
-            cancellation_url: '', //optional
+            cancellation_url: cancellationURL || '', //optional
             notification_id: ipnID,
             branch: '',
             billing_address: {
-                phone_number: phoneNumber,
+                phone_number: phone,
                 email_address: email,
                 country_code: '', //optional
                 first_name: firstName, //optional
