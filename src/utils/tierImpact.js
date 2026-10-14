@@ -61,3 +61,22 @@ export const withTierImpact = async (tiers) => {
     };
   });
 };
+
+export const DEFAULT_TIER_KEY = "defaultDonationTierId";
+
+// Tier that general "Empower A Mother Today" gifts go to: the one an admin picked, else
+// The First Threads, else the lowest-priced tier. null only when there are no tiers at all.
+export const resolveDefaultTier = async () => {
+  const [tiers, setting] = await Promise.all([
+    prisma.investmentTier.findMany({ orderBy: { amount: "asc" } }),
+    prisma.systemMetric.findUnique({ where: { key: DEFAULT_TIER_KEY } }),
+  ]);
+  const configured = tiers.find((t) => t.id === setting?.value) || null;
+  const firstThreads = tiers.find((t) => /first\s+threads?/i.test(t.title)) || null;
+  const tier = configured || firstThreads || tiers[0] || null;
+  return {
+    tier,
+    configuredTierId: configured?.id || null,
+    source: configured ? "admin" : firstThreads ? "first-threads" : tier ? "lowest" : "none",
+  };
+};

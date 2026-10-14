@@ -2,7 +2,7 @@ import prisma from "../../../utils/db.js";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from 'url';
-import { withTierImpact, seedPaymentFilter } from "../../../utils/tierImpact.js";
+import { withTierImpact, seedPaymentFilter, resolveDefaultTier, DEFAULT_TIER_KEY } from "../../../utils/tierImpact.js";
 import { getUsdToUgxRate, convertAmount } from "../../../utils/currency.js";
 import { cleanupUnusedPhotos } from "./photoController.js";
 import { photoIdsIn } from "../../../utils/photoUsage.js";
@@ -324,6 +324,40 @@ export const getAllDeliveries = async (req, res) => {
       prisma.tierDelivery.count({ where }),
     ]);
     res.json({ deliveries, total, pages: Math.max(Math.ceil(total / limit), 1), currentPage: page });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// ── Default tier for general "Empower A Mother Today" donations ──
+
+export const getDefaultTier = async (req, res) => {
+  try {
+    res.json(await resolveDefaultTier());
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// tierId: a tier to send general donations to, or null to go back to automatic (The First Threads)
+export const setDefaultTier = async (req, res) => {
+  try {
+    const { tierId } = req.body;
+    if (tierId) {
+      const tier = /^[0-9a-fA-F]{24}$/.test(tierId) ? await prisma.investmentTier.findUnique({ where: { id: tierId } }) : null;
+      if (!tier) {
+        return res.status(404).json({ message: "Tier not found" });
+      }
+      await prisma.systemMetric.upsert({
+        where: { key: DEFAULT_TIER_KEY },
+        update: { value: tier.id },
+        create: { key: DEFAULT_TIER_KEY, value: tier.id },
+      });
+    } else {
+      await prisma.systemMetric.deleteMany({ where: { key: DEFAULT_TIER_KEY } });
+    }
+    req.app.get("io")?.emit("tiers_updated");
+    res.json(await resolveDefaultTier());
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
