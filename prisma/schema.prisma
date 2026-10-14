@@ -42,24 +42,26 @@ model User {
 }
 
 model Payment {
-  id               String        @id @default(auto()) @map("_id") @db.ObjectId
-  userId           String?       @db.ObjectId
-  user             User?         @relation(fields: [userId], references: [id])
-  amount           Float
-  currency         String        @default("UGX")
-  status           PaymentStatus @default(PENDING)
-  type             PaymentType
-  tierTitle        String?       // e.g. "The Thread", "The Rope", "1K Club"
-  donorFirstName   String?
-  donorLastName    String?
-  donorEmail       String?
-  donorPhone       String?
-  orderTrackingId  String?       @unique
-  paymentMethod    String?       // e.g. "Visa", "M-Pesa"
-  description      String?
-  stripeSessionId  String?       @unique
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
+  id              String        @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String?       @db.ObjectId
+  user            User?         @relation(fields: [userId], references: [id])
+  amount          Float
+  currency        String        @default("UGX")
+  status          PaymentStatus @default(PENDING)
+  type            PaymentType
+  tierTitle       String? // e.g. "The Thread", "The Rope", "1K Club"
+  donorFirstName  String?
+  donorLastName   String?
+  donorEmail      String?
+  donorPhone      String?
+  orderTrackingId String?       @unique
+  paymentMethod   String? // e.g. "Visa", "M-Pesa", "Bank transfer"
+  description     String?
+  projectId       String?       @db.ObjectId
+  project         Project?      @relation(fields: [projectId], references: [id])
+  isManual        Boolean       @default(false) // recorded by an admin (cash, bank transfer), not via PesaPal
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
 }
 
 model Subscription {
@@ -92,19 +94,19 @@ enum ApplicationStatus {
 }
 
 model Application {
-  id             String            @id @default(auto()) @map("_id") @db.ObjectId
-  applicantName  String
-  email          String
-  phoneNumber    String?
-  role           ApplicationRole
+  id                   String            @id @default(auto()) @map("_id") @db.ObjectId
+  applicantName        String
+  email                String
+  phoneNumber          String?
+  role                 ApplicationRole
   domain               ApplicationDomain
   linkedInUrl          String?
   region               String?
   parish               String?
   leadershipConnection String?
   status               ApplicationStatus @default(PENDING)
-  submissionDate DateTime          @default(now())
-  updatedAt      DateTime          @updatedAt
+  submissionDate       DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
 }
 
 enum ArticleStatus {
@@ -143,13 +145,13 @@ model Album {
 
 model Photo {
   id          String   @id @default(auto()) @map("_id") @db.ObjectId
-  gridFsId    String?  
-  data        Bytes?   
+  gridFsId    String?
+  data        Bytes?
   name        String?
   region      String?
-  contentType String   
-  size        Int?     
-  resolution  String?  
+  contentType String
+  size        Int?
+  resolution  String?
   caption     String?
   views       Int      @default(0)
   uploadedBy  String?  @db.ObjectId
@@ -161,7 +163,7 @@ model Photo {
 
 model SystemMetric {
   id    String @id @default(auto()) @map("_id") @db.ObjectId
-  key   String @unique 
+  key   String @unique
   value String
 }
 
@@ -177,6 +179,60 @@ model InvestmentTier {
   audioFileUrl     String?
   audioFileName    String?
   audioDescription String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+enum ProjectStatus {
+  UPCOMING
+  FULLY_FUNDED
+  COMPLETED
+}
+
+model Project {
+  id                     String        @id @default(auto()) @map("_id") @db.ObjectId
+  legacyId               Int? // numeric id from the old projects.json, keeps old URLs working
+  slug                   String        @unique
+  title                  String
+  description            String
+  category               String
+  subcategory            String
+  status                 ProjectStatus @default(UPCOMING)
+  location               String?
+  story                  String?
+  extendedStory          String?
+  coverImage             String? // full URL, or /photos/<id>/view for uploads
+  storyImage             String?
+  galleryImages          String[]
+  mothersEmpowered       Int           @default(0) // opening figure; impact entries add to it
+  saccosFunded           Int           @default(0) // opening figure; impact entries add to it
+  capitalDeployed        String? // legacy free text (e.g. "$24,000"), replaced by openingCapitalDeployed
+  openingCapitalDeployed Float         @default(0) // in the project's currency
+  currency               String        @default("USD") // currency the goal and totals are tracked in
+  goalAmount             Float?
+  openingBalance         Float         @default(0) // funds raised before tracking started
+  isPublished            Boolean       @default(true)
+  payments               Payment[]
+  impactEntries          ImpactEntry[]
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+}
+
+// A logged piece of impact: mothers reached, SACCOs funded, money spent, or a milestone
+model ImpactEntry {
+  id               String   @id @default(auto()) @map("_id") @db.ObjectId
+  projectId        String   @db.ObjectId
+  project          Project  @relation(fields: [projectId], references: [id])
+  date             DateTime
+  title            String
+  note             String?
+  mothersSupported Int      @default(0)
+  saccosFunded     Int      @default(0)
+  capitalDeployed  Float    @default(0)
+  currency         String   @default("USD")
+  photo            String?
+  isPublic         Boolean  @default(true)
+  createdBy        String?  @db.ObjectId
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 }

@@ -5,6 +5,9 @@ import { v4 as uuidv4 } from "uuid";
 import prisma from "../../../utils/db.js";
 import { returnError } from '../../../utils/returnError.js';
 import { pesapalPaymentRequest, pesaCheckStatus } from "../../../services/pesapal.js";
+import { getUsdToUgxRate, convertAmount } from "../../../utils/currency.js";
+
+const PROJECT_PREFIX = "Project: ";
 
 const router = express.Router();
 
@@ -19,9 +22,10 @@ router.post("/donate", generatePesaAuthTk, generateIPN_ID, async (req, res, next
       email,
       phonenumber,
       note = '',
-      tierTitle = 'General Donation',
-      frequency = 'once'
+      frequency = 'once',
+      projectId
     } = req.body;
+    let { tierTitle = 'General Donation' } = req.body;
 
     if (!amount || isNaN(amount) || parseFloat(amount) <= 0) {
       return res.status(400).json({ message: "Invalid amount" });
@@ -29,6 +33,18 @@ router.post("/donate", generatePesaAuthTk, generateIPN_ID, async (req, res, next
 
     if (!email) {
       return res.status(400).json({ message: "Email is required" });
+    }
+
+    // Donations made from a project page are tied to that project
+    let project = null;
+    if (projectId) {
+      project = /^[0-9a-fA-F]{24}$/.test(projectId)
+        ? await prisma.project.findUnique({ where: { id: projectId } })
+        : null;
+      if (!project) {
+        return res.status(400).json({ message: "Project not found" });
+      }
+      tierTitle = `${PROJECT_PREFIX}${project.title}`;
     }
 
     // callback URL points back to our client frontend page
@@ -74,6 +90,7 @@ router.post("/donate", generatePesaAuthTk, generateIPN_ID, async (req, res, next
           donorPhone: phonenumber || '',
           orderTrackingId: data.order_tracking_id,
           description,
+          ...(project ? { projectId: project.id } : {}),
         },
       });
 
@@ -203,11 +220,17 @@ router.get('/list', protect, adminOnly, async (req, res, next) => {
 
     let where = {};
     if (tab === 'SEED-A-COOPERATIVE') {
-      where.tierTitle = { notIn: ['1K Club', 'General Donation'] };
+      where.AND = [
+        { tierTitle: { notIn: ['1K Club', 'General Donation'] } },
+        { NOT: { tierTitle: { startsWith: PROJECT_PREFIX } } },
+      ];
     } else if (tab === '1K-CLUB SUBSCRIBERS' || tab === '1K-CLUB') {
       where.tierTitle = '1K Club';
     } else if (tab === 'PROGRAMS') {
-      where.tierTitle = 'General Donation';
+      where.OR = [
+        { tierTitle: 'General Donation' },
+        { tierTitle: { startsWith: PROJECT_PREFIX } },
+      ];
     }
 
     if (frequency === 'ONE-TIME') {
@@ -244,17 +267,14 @@ router.get('/summary', protect, adminOnly, async (req, res, next) => {
       where: { status: 'SUCCESS' }
     });
 
-    // Sum total (using simple float addition)
-    const totalCapital = successfulPayments.reduce((acc, curr) => acc + curr.amount, 0);
+    // Payments arrive in USD or UGX; report everything as UGX equivalent
+    const rate = await getUsdToUgxRate();
+    const sumUgx = (list) => list.reduce((acc, curr) => acc + convertAmount(curr.amount, curr.currency, 'UGX', rate), 0);
+    const isProgram = (p) => p.tierTitle === 'General Donation' || p.tierTitle?.startsWith(PROJECT_PREFIX);
 
-    // Grouping
-    const seedACoopTotal = successfulPayments
-      .filter(p => p.tierTitle !== '1K Club' && p.tierTitle !== 'General Donation')
-      .reduce((acc, curr) => acc + curr.amount, 0);
-
-    const programsTotal = successfulPayments
-      .filter(p => p.tierTitle === 'General Donation')
-      .reduce((acc, curr) => acc + curr.amount, 0);
+    const totalCapital = sumUgx(successfulPayments);
+    const seedACoopTotal = sumUgx(successfulPayments.filter(p => p.tierTitle !== '1K Club' && !isProgram(p)));
+    const programsTotal = sumUgx(successfulPayments.filter(isProgram));
 
     const oneKClubSubscribersCount = await prisma.payment.groupBy({
       by: ['donorEmail'],
