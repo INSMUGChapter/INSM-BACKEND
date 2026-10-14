@@ -14,6 +14,8 @@ datasource db {
 enum Role {
   ADMIN
   PARTNER
+  EQUIPPER // Community Equipper with Partner Terminal access
+  MENTOR // Technical Mentor with Partner Terminal access
 }
 
 enum PaymentType {
@@ -28,20 +30,25 @@ enum PaymentStatus {
 }
 
 model User {
-  id            String         @id @default(auto()) @map("_id") @db.ObjectId
-  email         String         @unique
-  password      String
-  name          String?
-  phone         String?
-  jobTitle      String?
-  avatar        String? // /photos/<id>/view
-  role          Role           @default(PARTNER)
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
-  payments      Payment[]
-  subscriptions Subscription[]
-  articles      Article[]
-  photos        Photo[]
+  id                  String         @id @default(auto()) @map("_id") @db.ObjectId
+  email               String         @unique
+  password            String
+  name                String?
+  phone               String?
+  jobTitle            String?
+  avatar              String? // /photos/<id>/view
+  role                Role           @default(PARTNER)
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  payments            Payment[]
+  subscriptions       Subscription[]
+  articles            Article[]
+  photos              Photo[]
+  applicationId       String?        @db.ObjectId // Equippers Network member this login belongs to
+  application         Application?   @relation(fields: [applicationId], references: [id])
+  mustChangePassword  Boolean        @default(false) // set for invited accounts until they pick their own password
+  lastLoginAt         DateTime?
+  notificationsSeenAt DateTime? // admin bell: activity after this time counts as unread
 }
 
 model Payment {
@@ -121,6 +128,11 @@ model Application {
   memberStatus          String            @default("ACTIVE") // network status once approved: ACTIVE | PAUSED | INACTIVE
   notes                 MemberNote[]
   facilitatedDeliveries TierDelivery[]
+  users                 User[]
+  mothers               Mother[]
+  fieldReports          FieldReport[]
+  supportRequests       SupportRequest[]  @relation("RequestedBy")
+  mentoredRequests      SupportRequest[]  @relation("Mentor")
 }
 
 enum ArticleStatus {
@@ -200,6 +212,7 @@ model InvestmentTier {
   deliveries       TierDelivery[]
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
+  fieldReports     FieldReport[]
 }
 
 enum ProjectStatus {
@@ -310,4 +323,95 @@ model MemberNote {
   createdBy     String?     @db.ObjectId
   createdByName String?
   createdAt     DateTime    @default(now())
+  done          Boolean     @default(false) // for "assignment" notes shown as tasks in the Partner Terminal
+  doneAt        DateTime?
+}
+
+// A single mother registered by a Community Equipper in the Partner Terminal
+model Mother {
+  id               String           @id @default(auto()) @map("_id") @db.ObjectId
+  equipperId       String           @db.ObjectId
+  equipper         Application      @relation(fields: [equipperId], references: [id])
+  registeredBy     String?          @db.ObjectId
+  fullName         String
+  phone            String?
+  nationalId       String?
+  dateOfBirth      DateTime?
+  maritalStatus    String? // single | widowed | divorced | separated | other
+  village          String?
+  parish           String?
+  subCounty        String?
+  district         String?
+  region           String?
+  numberOfChildren Int              @default(0)
+  childrenAges     String?
+  educationLevel   String?
+  occupation       String?
+  monthlyIncome    String?
+  cooperativeGroup String?
+  needs            String[] // e.g. Health, Legal, Finance, Training, Capital
+  passbookNumber   String?
+  passbookIssuedAt DateTime? // set when a handout report including her is approved
+  notes            String?
+  consent          Boolean          @default(false)
+  consentDate      DateTime?
+  status           String           @default("ACTIVE") // ACTIVE | INACTIVE
+  supportRequests  SupportRequest[]
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+}
+
+// Handout reported from the field (e.g. 30 passbooks issued); counts once HQ approves it
+model FieldReport {
+  id          String         @id @default(auto()) @map("_id") @db.ObjectId
+  equipperId  String         @db.ObjectId
+  equipper    Application    @relation(fields: [equipperId], references: [id])
+  submittedBy String?        @db.ObjectId
+  tierId      String         @db.ObjectId
+  tier        InvestmentTier @relation(fields: [tierId], references: [id])
+  date        DateTime
+  quantity    Int
+  motherIds   String[]       @db.ObjectId
+  parish      String?
+  note        String?
+  photo       String?
+  status      String         @default("PENDING") // PENDING | APPROVED | REJECTED
+  reviewNote  String?
+  reviewedBy  String?        @db.ObjectId
+  reviewedAt  DateTime?
+  deliveryId  String?        @db.ObjectId // TierDelivery created on approval
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+}
+
+// Request from an equipper for Technical Mentor support (Legal, Finance, Health, ...)
+model SupportRequest {
+  id         String       @id @default(auto()) @map("_id") @db.ObjectId
+  equipperId String       @db.ObjectId
+  equipper   Application  @relation("RequestedBy", fields: [equipperId], references: [id])
+  motherId   String?      @db.ObjectId
+  mother     Mother?      @relation(fields: [motherId], references: [id])
+  domain     String // LAW | FINANCE | HEALTH | MISC
+  subject    String
+  details    String?
+  status     String       @default("OPEN") // OPEN | IN_PROGRESS | RESOLVED
+  mentorId   String?      @db.ObjectId
+  mentor     Application? @relation("Mentor", fields: [mentorId], references: [id])
+  response   String?
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+}
+
+// Message or resource from HQ shown in the Partner Terminal
+model Announcement {
+  id            String   @id @default(auto()) @map("_id") @db.ObjectId
+  title         String
+  body          String
+  audience      String   @default("ALL") // ALL | EQUIPPERS | MENTORS
+  link          String?
+  isPinned      Boolean  @default(false)
+  createdBy     String?  @db.ObjectId
+  createdByName String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 }

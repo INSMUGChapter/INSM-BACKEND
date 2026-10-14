@@ -1,4 +1,6 @@
 import prisma from "../../../utils/db.js";
+import bcrypt from "bcryptjs";
+import crypto from "crypto";
 
 export const MEMBER_STATUSES = ["ACTIVE", "PAUSED", "INACTIVE"];
 export const NOTE_KINDS = ["note", "call", "meeting", "assignment"];
@@ -12,6 +14,23 @@ export const withLocation = (app) => {
 };
 
 const joinedAt = (app) => app.approvedAt || app.updatedAt;
+
+const ACCESS_SELECT = { id: true, email: true, lastLoginAt: true, mustChangePassword: true, createdAt: true };
+
+// Partner Terminal login and field activity for each member
+const fieldActivityByMember = async (ids) => {
+  if (!ids.length) return new Map();
+  const [users, mothers, pendingReports] = await Promise.all([
+    prisma.user.findMany({ where: { applicationId: { in: ids } }, select: { ...ACCESS_SELECT, applicationId: true } }),
+    prisma.mother.groupBy({ by: ["equipperId"], where: { equipperId: { in: ids } }, _count: true }),
+    prisma.fieldReport.groupBy({ by: ["equipperId"], where: { equipperId: { in: ids }, status: "PENDING" }, _count: true }),
+  ]);
+  return new Map(ids.map((id) => [id, {
+    access: users.find((u) => u.applicationId === id) || null,
+    mothersCount: mothers.find((m) => m.equipperId === id)?._count || 0,
+    pendingReports: pendingReports.find((r) => r.equipperId === id)?._count || 0,
+  }]));
+};
 
 const facilitationByMember = async (ids) => {
   if (!ids.length) return new Map();
@@ -31,11 +50,12 @@ export const getNetwork = async (req, res) => {
       prisma.application.count({ where: { status: "PENDING" } }),
     ]);
     const ids = approved.map((a) => a.id);
-    const [facilitation, notes] = await Promise.all([
+    const [facilitation, notes, fieldActivity] = await Promise.all([
       facilitationByMember(ids),
       ids.length
         ? prisma.memberNote.findMany({ where: { applicationId: { in: ids } }, select: { applicationId: true, date: true }, orderBy: { date: "desc" } })
         : [],
+      fieldActivityByMember(ids),
     ]);
 
     const members = approved.map((app) => {
@@ -46,6 +66,7 @@ export const getNetwork = async (req, res) => {
         noteCount: own.length,
         lastActivityAt: own[0]?.date || null,
         facilitated: facilitation.get(app.id) || { deliveries: 0, units: 0 },
+        ...fieldActivity.get(app.id),
       };
     });
 
@@ -68,6 +89,9 @@ export const getNetwork = async (req, res) => {
         districtsCovered: distinct(equippers, "district"),
         parishesCovered: distinct(equippers, "parish"),
         pendingLeads,
+        withAccess: members.filter((m) => m.access).length,
+        mothersRegistered: members.reduce((sum, m) => sum + m.mothersCount, 0),
+        pendingReports: members.reduce((sum, m) => sum + m.pendingReports, 0),
       },
     });
   } catch (error) {
@@ -89,7 +113,8 @@ export const getMember = async (req, res) => {
         include: { tier: { select: { id: true, title: true, unitName: true } } },
       }),
     ]);
-    res.json({ ...withLocation(app), joinedAt: joinedAt(app), notes, deliveries });
+    const activity = (await fieldActivityByMember([app.id])).get(app.id);
+    res.json({ ...withLocation(app), joinedAt: joinedAt(app), notes, deliveries, ...activity });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -159,6 +184,66 @@ export const deleteNote = async (req, res) => {
     }
     await prisma.memberNote.delete({ where: { id: noteId } });
     res.json({ message: "Note deleted" });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// ── Partner Terminal access ──
+
+const generatePassword = () => {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  return Array.from(crypto.randomBytes(10), (b) => chars[b % chars.length]).join("");
+};
+
+// Creates the member's login (or resets its password) and returns a one-time temporary password
+export const inviteMember = async (req, res) => {
+  try {
+    const app = await prisma.application.findUnique({ where: { id: req.params.id } });
+    if (!app || app.status !== "APPROVED") {
+      return res.status(404).json({ message: "Only approved network members can be invited" });
+    }
+    if (!app.email) {
+      return res.status(400).json({ message: "This member has no email address to sign in with. Add one under Details first." });
+    }
+    const email = app.email.trim().toLowerCase();
+    const role = app.role === "COMMUNITY_EQUIPPER" ? "EQUIPPER" : "MENTOR";
+
+    const existing = (await prisma.user.findFirst({ where: { applicationId: app.id } }))
+      || (await prisma.user.findFirst({ where: { email: { equals: email, mode: "insensitive" } } }));
+    if (existing && (existing.role === "ADMIN" || (existing.applicationId && existing.applicationId !== app.id))) {
+      return res.status(409).json({ message: `${email} is already used by another account.` });
+    }
+
+    const tempPassword = generatePassword();
+    const data = {
+      email,
+      name: app.applicantName,
+      phone: app.phoneNumber || null,
+      role,
+      applicationId: app.id,
+      password: await bcrypt.hash(tempPassword, 10),
+      mustChangePassword: true,
+    };
+    const user = existing
+      ? await prisma.user.update({ where: { id: existing.id }, data, select: ACCESS_SELECT })
+      : await prisma.user.create({ data, select: ACCESS_SELECT });
+
+    res.json({ access: user, email, tempPassword, isNew: !existing });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const removeAccess = async (req, res) => {
+  try {
+    const { count } = await prisma.user.deleteMany({
+      where: { applicationId: req.params.id, role: { in: ["EQUIPPER", "MENTOR", "PARTNER"] } },
+    });
+    if (!count) {
+      return res.status(404).json({ message: "This member has no Partner Terminal login" });
+    }
+    res.json({ message: "Partner Terminal access removed" });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

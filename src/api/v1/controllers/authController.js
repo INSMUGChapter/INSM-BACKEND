@@ -6,7 +6,12 @@ import { photoIdsIn } from "../../../utils/photoUsage.js";
 
 const PROFILE_SELECT = {
   id: true, email: true, name: true, role: true, phone: true, jobTitle: true, avatar: true, createdAt: true,
+  mustChangePassword: true, applicationId: true,
 };
+
+// Emails are matched case-insensitively (accounts may have been saved with different casing)
+const findByEmail = (email) =>
+  prisma.user.findFirst({ where: { email: { equals: String(email || "").trim(), mode: "insensitive" } } });
 
 const MIN_PASSWORD_LENGTH = 8;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -54,42 +59,28 @@ export const registerSuperAdmin = async (req, res) => {
   }
 };
 
+// Accounts are by invitation only: admins are added in Settings → Team, and equippers / mentors
+// are invited from the Equippers Network. Open self-sign-up let anyone into the partner area.
 export const signup = async (req, res) => {
-  const { email, password, name } = req.body;
-
-  try {
-    const userExists = await prisma.user.findUnique({ where: { email } });
-    if (userExists) {
-      return res.status(400).json({ message: "User already exists" });
-    }
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const user = await prisma.user.create({
-      data: {
-        email,
-        password: hashedPassword,
-        name,
-      },
-    });
-
-    res.status(201).json({
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      token: generateToken(user.id, user.role),
-    });
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+  res.status(403).json({ message: "Accounts are by invitation only. Please contact INSM headquarters." });
 };
 
 export const login = async (req, res) => {
   const { email, password } = req.body;
 
   try {
-    const user = await prisma.user.findUnique({ where: { email } });
+    const user = await findByEmail(email);
     if (user && (await bcrypt.compare(password, user.password))) {
+      // Partner Terminal logins only work while the network member is approved and active
+      if (["EQUIPPER", "MENTOR"].includes(user.role)) {
+        const member = user.applicationId
+          ? await prisma.application.findUnique({ where: { id: user.applicationId } })
+          : null;
+        if (!member || member.status !== "APPROVED" || member.memberStatus !== "ACTIVE") {
+          return res.status(403).json({ message: "Your Partner Terminal access is paused. Please contact INSM headquarters." });
+        }
+      }
+      await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
       res.json({
         ...Object.fromEntries(Object.keys(PROFILE_SELECT).map((key) => [key, user[key] ?? null])),
         token: generateToken(user.id, user.role),
@@ -130,7 +121,7 @@ export const updateMe = async (req, res) => {
       if (!EMAIL_PATTERN.test(email)) {
         return res.status(400).json({ message: "Enter a valid email address" });
       }
-      const taken = await prisma.user.findUnique({ where: { email } });
+      const taken = await findByEmail(email);
       if (taken && taken.id !== current.id) {
         return res.status(400).json({ message: "That email is already used by another account" });
       }
@@ -159,9 +150,12 @@ export const changePassword = async (req, res) => {
     if (!newPassword || newPassword.length < MIN_PASSWORD_LENGTH) {
       return res.status(400).json({ message: `New password must be at least ${MIN_PASSWORD_LENGTH} characters` });
     }
+    if (await bcrypt.compare(newPassword, user.password)) {
+      return res.status(400).json({ message: "Choose a password different from your current one" });
+    }
     await prisma.user.update({
       where: { id: user.id },
-      data: { password: await bcrypt.hash(newPassword, 10) },
+      data: { password: await bcrypt.hash(newPassword, 10), mustChangePassword: false },
     });
     res.json({ message: "Password updated" });
   } catch (error) {
@@ -194,7 +188,7 @@ export const createAdmin = async (req, res) => {
     if (!password || password.length < MIN_PASSWORD_LENGTH) {
       return res.status(400).json({ message: `Temporary password must be at least ${MIN_PASSWORD_LENGTH} characters` });
     }
-    if (await prisma.user.findUnique({ where: { email } })) {
+    if (await findByEmail(email)) {
       return res.status(400).json({ message: "An account with that email already exists" });
     }
 

@@ -29,3 +29,27 @@ export const adminOnly = (req, res, next) => {
     res.status(403).json({ message: "Access denied, admin only" });
   }
 };
+
+// Partner Terminal: an invited Community Equipper or Technical Mentor whose network membership is
+// still approved and active. Checked on every request so pausing a member cuts access immediately.
+export const partnerOnly = async (req, res, next) => {
+  try {
+    if (!req.user || !["EQUIPPER", "MENTOR"].includes(req.user.role)) {
+      return res.status(403).json({ message: "Partner Terminal access only" });
+    }
+    const { default: prisma } = await import("../../../utils/db.js");
+    const account = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      include: { application: true },
+    });
+    const member = account?.application;
+    if (!member || member.status !== "APPROVED" || member.memberStatus !== "ACTIVE") {
+      return res.status(403).json({ message: "Your Partner Terminal access is paused. Please contact INSM headquarters." });
+    }
+    req.account = account;
+    req.member = member;
+    next();
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};

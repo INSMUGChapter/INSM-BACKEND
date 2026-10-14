@@ -141,7 +141,7 @@ router.post("/donate", generatePesaAuthTk, generateIPN_ID, async (req, res, next
 });
 
 // Helper function to update transaction status
-async function updateTransactionStatus(orderTrackingId, bearerToken) {
+async function updateTransactionStatus(orderTrackingId, bearerToken, io) {
   const statusResponse = await pesaCheckStatus({
     token: bearerToken,
     orderTrackingId
@@ -177,6 +177,11 @@ async function updateTransactionStatus(orderTrackingId, bearerToken) {
     }
   });
 
+  // Lets the executive notification bell update live when a payment settles
+  if (dbStatus === 'SUCCESS' && existingPayment.status !== 'SUCCESS') {
+    io?.emit('payment_settled', { id: updated.id });
+  }
+
   return {
     payment_status_description: statusData.payment_status_description,
     amount: updated.amount,
@@ -197,7 +202,7 @@ router.get('/tansact_statuses', generatePesaAuthTk, async (req, res, next) => {
     }
 
     const bearerToken = `Bearer ${req.pesa_access_token}`;
-    const result = await updateTransactionStatus(OrderTrackingId, bearerToken);
+    const result = await updateTransactionStatus(OrderTrackingId, bearerToken, req.app.get("io"));
     return res.status(200).json(result);
   } catch (error) {
     console.error('Status check error:', error);
@@ -214,7 +219,7 @@ router.get('/status', generatePesaAuthTk, async (req, res, next) => {
     }
 
     const bearerToken = `Bearer ${req.pesa_access_token}`;
-    const result = await updateTransactionStatus(orderTrackingId, bearerToken);
+    const result = await updateTransactionStatus(orderTrackingId, bearerToken, req.app.get("io"));
     return res.status(200).json(result);
   } catch (error) {
     console.error('Status check error:', error);
@@ -230,7 +235,7 @@ router.get('/ipn', generatePesaAuthTk, async (req, res, next) => {
 
     if (OrderTrackingId) {
       const bearerToken = `Bearer ${req.pesa_access_token}`;
-      await updateTransactionStatus(OrderTrackingId, bearerToken);
+      await updateTransactionStatus(OrderTrackingId, bearerToken, req.app.get("io"));
     }
 
     // Acknowledge receipt of IPN notification as required by PesaPal
