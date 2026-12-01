@@ -1,7 +1,7 @@
 import prisma from "../../../utils/db.js";
 import path from "path";
 import fs from "fs";
-import { fileURLToPath } from 'url';
+import { PUBLIC_DIR } from "../../../utils/paths.js";
 import { withTierImpact, seedPaymentFilter, resolveDefaultTier, DEFAULT_TIER_KEY } from "../../../utils/tierImpact.js";
 import { getUsdToUgxRate, convertAmount } from "../../../utils/currency.js";
 import { cleanupUnusedPhotos } from "./photoController.js";
@@ -15,8 +15,6 @@ const pickUnitFields = (body) => {
   if (body.openingUnits !== undefined) data.openingUnits = Math.max(parseInt(body.openingUnits) || 0, 0);
   return data;
 };
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 export const createTier = async (req, res) => {
   try {
@@ -97,7 +95,7 @@ export const updateTier = async (req, res) => {
     if (req.file) {
       // Delete old file if exists
       if (existingTier.audioFileUrl) {
-        const oldFilePath = path.join(__dirname, "../../../../public", existingTier.audioFileUrl);
+        const oldFilePath = path.join(PUBLIC_DIR, existingTier.audioFileUrl);
         if (fs.existsSync(oldFilePath)) {
           fs.unlinkSync(oldFilePath);
         }
@@ -106,7 +104,7 @@ export const updateTier = async (req, res) => {
       audioFileUrl = `/uploads/audio/${req.file.filename}`;
     } else if (removeAudio === 'true') {
        if (existingTier.audioFileUrl) {
-        const oldFilePath = path.join(__dirname, "../../../../public", existingTier.audioFileUrl);
+        const oldFilePath = path.join(PUBLIC_DIR, existingTier.audioFileUrl);
         if (fs.existsSync(oldFilePath)) {
           fs.unlinkSync(oldFilePath);
         }
@@ -161,7 +159,7 @@ export const deleteTier = async (req, res) => {
     }
 
     if (existingTier.audioFileUrl) {
-      const oldFilePath = path.join(__dirname, "../../../../public", existingTier.audioFileUrl);
+      const oldFilePath = path.join(PUBLIC_DIR, existingTier.audioFileUrl);
       if (fs.existsSync(oldFilePath)) {
         fs.unlinkSync(oldFilePath);
       }

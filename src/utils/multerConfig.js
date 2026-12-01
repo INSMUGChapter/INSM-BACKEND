@@ -1,13 +1,10 @@
 import multer from "multer";
 import path from "path";
 import fs from "fs";
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { PUBLIC_DIR } from "./paths.js";
 
 // Ensure the directory exists
-const uploadDir = path.join(__dirname, "../../public/uploads/audio");
+const uploadDir = path.join(PUBLIC_DIR, "uploads/audio");
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }
