@@ -5,7 +5,7 @@
   "main": "server.js",
   "license": "MIT",
   "scripts": {
-    "dev": "nodemon server.js",
+    "dev": "concurrently \"node esbuild.config.mjs --watch\" \"nodemon --watch dist dist/server.js\"",
     "start": "node dist/server.js",
     "build": "rimraf dist && NODE_ENV=production node esbuild.config.mjs",
     "postinstall": "prisma generate",
