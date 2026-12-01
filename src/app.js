@@ -4,6 +4,7 @@ import morgan from "morgan";
 import dotenv from "dotenv";
 import path from "path";
 import { PUBLIC_DIR } from "./utils/paths.js";
+import { statusPage } from "./views/statusPage.js";
 
 import authRoutes from "./api/v1/routes/authRoutes.js";
 import pesapalRoutes from "./api/v1/routes/pesapalRoutes.js";
@@ -31,10 +32,11 @@ app.use(morgan("dev"));
 
 // Serve static files from the public directory
 app.use('/uploads', express.static(path.join(PUBLIC_DIR, 'uploads')));
+app.use('/assets', express.static(path.join(PUBLIC_DIR, 'assets')));
 
-// Root route
-app.get("/", (req, res) => {
-  res.json({ message: "ISMN API is running" });
+// Status page: shows the server is up when opened in a browser
+app.get(["/", "/status"], (req, res) => {
+  res.status(200).send(statusPage);
 });
 
 // Routes
